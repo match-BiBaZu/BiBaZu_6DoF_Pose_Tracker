@@ -211,6 +211,28 @@ class TestCalibration(unittest.TestCase):
         self.assertTrue(det.ok)
         self.assertEqual(det.num_corners, 35)
 
+    def test_uwa_mobile_pro_v1_marker_offset(self) -> None:
+        cfg = BoardConfig(
+            board_type="charuco",
+            squares_x=9,
+            squares_y=7,
+            square_length_mm=45.0,
+            marker_length_mm=33.0,
+            aruco_dict="DICT_5X5_250",
+            legacy_pattern=False,
+            marker_id_start=100,
+        )
+        board, _ = create_charuco_board(cfg)
+        ids = board.getIds().flatten()
+        self.assertEqual(len(ids), 31)
+        self.assertEqual(int(ids[0]), 100)
+        self.assertEqual(int(ids[-1]), 130)
+
+        img = board.generateImage((900, 700), marginSize=30, borderBits=1)
+        det = detect_board_corners(img, cfg)
+        self.assertTrue(det.ok)
+        self.assertEqual(det.num_corners, 48)
+
 
 class TestComponentDataset(unittest.TestCase):
     @unittest.skipUnless(DEFAULT_DATASET_ROOT.exists(), "BiBaZu_Stable_ComponentPoses not present")

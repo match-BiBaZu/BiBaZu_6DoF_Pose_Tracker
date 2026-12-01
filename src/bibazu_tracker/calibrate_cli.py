@@ -26,7 +26,53 @@ from .calibration import (
 from .camera import CameraConfig, IdsAravisCamera, debayer_to_bgr
 
 
+_BOARD_PRESETS: dict[str, BoardConfig] = {
+    "uwa-mobile-pro-v1": BoardConfig(
+        board_type="charuco",
+        squares_x=9,
+        squares_y=7,
+        square_length_mm=45.0,
+        marker_length_mm=33.0,
+        aruco_dict="DICT_5X5_250",
+        legacy_pattern=False,
+        marker_id_start=100,
+    ),
+    "uwa-mobile-a4": BoardConfig(
+        board_type="charuco",
+        squares_x=7,
+        squares_y=5,
+        square_length_mm=38.0,
+        marker_length_mm=28.0,
+        aruco_dict="DICT_4X4_100",
+        legacy_pattern=False,
+        marker_id_start=75,
+    ),
+    "chute-7x5": BoardConfig(
+        board_type="charuco",
+        squares_x=7,
+        squares_y=5,
+        square_length_mm=12.0,
+        marker_length_mm=9.0,
+        aruco_dict="DICT_4X4_50",
+        legacy_pattern=False,
+        marker_id_start=0,
+    ),
+}
+
+
 def _board_cfg_from_args(args: argparse.Namespace) -> BoardConfig:
+    if getattr(args, "preset", None):
+        p = _BOARD_PRESETS[args.preset]
+        return BoardConfig(
+            board_type=p.board_type,
+            squares_x=p.squares_x,
+            squares_y=p.squares_y,
+            square_length_mm=p.square_length_mm,
+            marker_length_mm=p.marker_length_mm,
+            aruco_dict=p.aruco_dict,
+            legacy_pattern=p.legacy_pattern,
+            marker_id_start=p.marker_id_start,
+        )
     return BoardConfig(
         board_type=args.board_type,
         squares_x=args.squares_x,
@@ -35,16 +81,19 @@ def _board_cfg_from_args(args: argparse.Namespace) -> BoardConfig:
         marker_length_mm=args.marker_mm,
         aruco_dict=args.dict,
         legacy_pattern=args.legacy_pattern,
+        marker_id_start=args.marker_id_start,
     )
 
 
 def _add_board_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--preset", choices=sorted(_BOARD_PRESETS.keys()), default=None, help="Named calibration board preset")
     p.add_argument("--board-type", choices=["charuco", "chessboard"], default="charuco")
     p.add_argument("--squares-x", type=int, default=7, help="ChArUco squares X or chessboard inner corners X")
     p.add_argument("--squares-y", type=int, default=5, help="ChArUco squares Y or chessboard inner corners Y")
     p.add_argument("--square-mm", type=float, default=12.0, help="Square side length in mm")
     p.add_argument("--marker-mm", type=float, default=9.0, help="ArUco marker side length in mm (ChArUco)")
     p.add_argument("--dict", default="DICT_4X4_50", help="OpenCV ArUco dictionary name")
+    p.add_argument("--marker-id-start", type=int, default=0, help="First ArUco marker ID on ChArUco board")
     p.add_argument("--legacy-pattern", action="store_true", help="Use OpenCV <4.6 legacy ChArUco layout")
 
 
@@ -88,44 +137,102 @@ def cmd_capture(args: argparse.Namespace) -> int:
         fps=args.fps,
     )
 
+    max_corners = (
+        (cfg_board.squares_x - 1) * (cfg_board.squares_y - 1)
+        if cfg_board.board_type == "charuco"
+        else cfg_board.squares_x * cfg_board.squares_y
+    )
+    board_label = args.preset or (
+        f"{cfg_board.board_type} {cfg_board.squares_x}x{cfg_board.squares_y} "
+        f"({cfg_board.square_length_mm:.0f}mm)"
+    )
+
     win_name = "BiBaZu Calibration Capture"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
     saved = 0
+    window_sized = False
+    window_seen_visible = False
+    status_msg = ""
+    status_until = 0.0
+
     with IdsAravisCamera(cam_cfg) as cam:
         cam.start_acquisition()
-        print("Calibration capture ready: [SPACE] save frame, [a] auto-exp, [q/ESC] quit.")
+        exposure_us = float(cam.get_info()["exposure_us"])
+        print(
+            f"Calibration capture ready ({board_label}, IDs from {cfg_board.marker_id_start}): "
+            "[SPACE/s] save frame, [a] auto-exp, [[ / ]] exp -/+, [q/ESC] quit."
+        )
         while True:
             frame = cam.grab_frame(timeout_ms=2000)
             bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
             det = detect_board_corners(bgr, cfg_board)
             vis = det.vis_bgr
-            status = (
-                f"Detected: {det.num_corners} corners | Saved: {saved} | "
-                "[SPACE] save  [a] auto-exp  [q/ESC] quit"
-            )
-            color = (0, 255, 0) if det.ok else (0, 140, 255)
-            cv2.rectangle(vis, (8, 8), (min(vis.shape[1] - 8, 920), 48), (0, 0, 0), -1)
-            cv2.putText(vis, status, (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2, cv2.LINE_AA)
+
             if args.scale != 1.0:
                 vis_disp = cv2.resize(vis, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
             else:
                 vis_disp = vis
-            cv2.imshow(win_name, vis_disp)
 
+            if not window_sized:
+                cv2.resizeWindow(win_name, vis_disp.shape[1], vis_disp.shape[0])
+                window_sized = True
+
+            now = time.monotonic()
+            state_txt = (
+                f"BOARD ERKANNT ({det.num_corners}/{max_corners} Ecken)"
+                if det.ok
+                else f"Suche Board... ({det.num_corners}/{max_corners} Ecken)"
+            )
+            state_col = (0, 255, 0) if det.ok else (0, 165, 255)
+            line1 = f"{board_label} | {state_txt} | Gespeichert: {saved} | exp: {exposure_us:.0f} us"
+            line2 = "Tasten: [LEERTASTE / s] Speichern   [a] Auto-Bel.   [[ / ]] Bel. -/+   [q / ESC] Beenden"
+            hud_lines = [(line1, state_col), (line2, (235, 235, 235))]
+            if status_msg and now < status_until:
+                hud_lines.append((status_msg, (0, 235, 255)))
+
+            box_h = 16 + 26 * len(hud_lines)
+            box_w = min(vis_disp.shape[1] - 16, 980)
+            overlay = vis_disp.copy()
+            cv2.rectangle(overlay, (8, 8), (8 + box_w, 8 + box_h), (0, 0, 0), -1)
+            cv2.addWeighted(overlay, 0.65, vis_disp, 0.35, 0, vis_disp)
+            for idx, (text, col) in enumerate(hud_lines):
+                cv2.putText(vis_disp, text, (16, 32 + idx * 26), cv2.FONT_HERSHEY_SIMPLEX, 0.58, col, 2, cv2.LINE_AA)
+
+            cv2.imshow(win_name, vis_disp)
             key = cv2.waitKey(1) & 0xFF
+            vis_prop = cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE)
+            if vis_prop >= 1:
+                window_seen_visible = True
+            elif window_seen_visible and vis_prop < 1:
+                break
+
             if key in (ord("q"), 27):
                 break
             elif key == ord("a"):
-                exp = cam.set_exposure(None, auto="Once")
-                print(f"Auto-exposure -> {exp:.1f} us")
-            elif key == ord(" "):
+                exposure_us = cam.set_exposure(None, auto="Once")
+                status_msg = f"Auto-Belichtung -> {exposure_us:.0f} us"
+                status_until = time.monotonic() + 2.0
+                print(status_msg)
+            elif key == ord("["):
+                exposure_us = cam.set_exposure(exposure_us * 0.8, auto="Off")
+                status_msg = f"Belichtung -> {exposure_us:.0f} us"
+                status_until = time.monotonic() + 1.5
+            elif key == ord("]"):
+                exposure_us = cam.set_exposure(exposure_us * 1.25, auto="Off")
+                status_msg = f"Belichtung -> {exposure_us:.0f} us"
+                status_until = time.monotonic() + 1.5
+            elif key in (ord(" "), ord("s")):
                 if not det.ok and not args.allow_unverified:
+                    status_msg = f"Nicht gespeichert: nur {det.num_corners} Ecken erkannt"
+                    status_until = time.monotonic() + 1.5
                     print(f"Skipped save: only {det.num_corners} corners detected")
                     continue
                 ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
                 out_file = out_dir / f"calib_{saved:03d}_{ts}.png"
                 cv2.imwrite(str(out_file), bgr)
                 saved += 1
+                status_msg = f"Gespeichert: {out_file.name} ({det.num_corners} Ecken)"
+                status_until = time.monotonic() + 1.5
                 print(f"Saved {out_file} ({det.num_corners} corners)")
                 time.sleep(0.05)
 

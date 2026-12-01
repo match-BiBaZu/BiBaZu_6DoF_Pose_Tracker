@@ -23,6 +23,7 @@ class BoardConfig:
     marker_length_mm: float = 9.0
     aruco_dict: str = "DICT_4X4_50"
     legacy_pattern: bool = False
+    marker_id_start: int = 0
 
 
 @dataclass
@@ -80,6 +81,17 @@ def create_charuco_board(cfg: BoardConfig) -> tuple[cv2.aruco.CharucoBoard, cv2.
         dictionary,
     )
     board.setLegacyPattern(bool(cfg.legacy_pattern))
+    if int(cfg.marker_id_start) != 0:
+        n_markers = len(board.getIds())
+        ids = np.arange(int(cfg.marker_id_start), int(cfg.marker_id_start) + n_markers, dtype=np.int32)
+        board = cv2.aruco.CharucoBoard(
+            (int(cfg.squares_x), int(cfg.squares_y)),
+            float(cfg.square_length_mm),
+            float(cfg.marker_length_mm),
+            dictionary,
+            ids,
+        )
+        board.setLegacyPattern(bool(cfg.legacy_pattern))
     return board, dictionary
 
 
@@ -181,11 +193,25 @@ def detect_board_corners(image: np.ndarray, cfg: BoardConfig, min_corners: int =
             n = 0 if charuco_ids is None else len(charuco_ids)
             return DetectionResult(False, np.zeros((0, 3), np.float32), np.zeros((0, 2), np.float32), None, n, vis)
 
-        cv2.aruco.drawDetectedCornersCharuco(vis, charuco_corners, charuco_ids, (0, 255, 0))
         all_obj = board.getChessboardCorners().astype(np.float32)
         ids_flat = charuco_ids.flatten()
         obj_pts = all_obj[ids_flat]
         img_pts = charuco_corners.reshape(-1, 2).astype(np.float32)
+
+        # Highlight detected chessboard clearly with convex hull, inner grid lines, and crisp corner circles.
+        inner_cols = max(1, int(cfg.squares_x) - 1)
+        pts_int = np.round(img_pts).astype(np.int32)
+        if len(pts_int) >= 3:
+            hull = cv2.convexHull(pts_int)
+            cv2.polylines(vis, [hull], True, (0, 255, 0), 3, cv2.LINE_AA)
+        corner_map = {int(cid): (int(p[0]), int(p[1])) for cid, p in zip(ids_flat, pts_int)}
+        for cid, p0 in corner_map.items():
+            if (cid % inner_cols) + 1 < inner_cols and (cid + 1) in corner_map:
+                cv2.line(vis, p0, corner_map[cid + 1], (0, 230, 0), 2, cv2.LINE_AA)
+            if (cid + inner_cols) in corner_map:
+                cv2.line(vis, p0, corner_map[cid + inner_cols], (0, 230, 0), 2, cv2.LINE_AA)
+            cv2.circle(vis, p0, 6, (0, 255, 0), 2, cv2.LINE_AA)
+        cv2.aruco.drawDetectedCornersCharuco(vis, charuco_corners, charuco_ids, (0, 255, 0))
         return DetectionResult(True, obj_pts, img_pts, ids_flat, len(ids_flat), vis)
 
     if cfg.board_type == "chessboard":
