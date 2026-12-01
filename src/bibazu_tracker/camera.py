@@ -329,9 +329,21 @@ class IdsAravisCamera:
         self._acquiring = False
         self._stream = None
 
+    def _buffer_to_frame(self, buf: Aravis.Buffer) -> CapturedFrame:
+        cam, _ = self._require_cam()
+        px_fmt = cam.get_pixel_format_as_string()
+        raw = _reshape_buffer_array(buf, px_fmt)
+        return CapturedFrame(
+            image_raw=raw,
+            pixel_format=px_fmt,
+            timestamp_ns=int(buf.get_timestamp()),
+            frame_id=int(buf.get_frame_id()),
+            host_time_s=time.monotonic(),
+        )
+
     def grab_frame(self, timeout_ms: int = 2000) -> CapturedFrame:
         """Grab a single frame (starts acquisition temporarily if not running)."""
-        cam, _ = self._require_cam()
+        self._require_cam()
         started_here = False
         if not self._acquiring:
             self.start_acquisition(num_buffers=max(4, min(16, self.config.num_buffers)))
@@ -350,20 +362,73 @@ class IdsAravisCamera:
                     raise TimeoutError(f"Timed out waiting for camera frame ({timeout_ms} ms)")
                 status = buf.get_status()
                 if status == Aravis.BufferStatus.SUCCESS:
-                    px_fmt = cam.get_pixel_format_as_string()
-                    raw = _reshape_buffer_array(buf, px_fmt)
-                    frame = CapturedFrame(
-                        image_raw=raw,
-                        pixel_format=px_fmt,
-                        timestamp_ns=int(buf.get_timestamp()),
-                        frame_id=int(buf.get_frame_id()),
-                        host_time_s=time.monotonic(),
-                    )
+                    frame = self._buffer_to_frame(buf)
                     self._stream.push_buffer(buf)
                     return frame
                 self._stream.push_buffer(buf)
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"No valid frame received within {timeout_ms} ms (last status={status})")
+        finally:
+            if started_here:
+                self.stop_acquisition()
+
+    def grab_latest_frame(self, timeout_ms: int = 2000) -> CapturedFrame:
+        """Drain queued buffers and return the newest frame for low-latency live preview."""
+        self._require_cam()
+        started_here = False
+        if not self._acquiring:
+            self.start_acquisition(num_buffers=4)
+            started_here = True
+
+        try:
+            assert self._stream is not None
+            if self.config.trigger_mode == "software":
+                self.trigger_software()
+
+            latest_buf: Aravis.Buffer | None = None
+            while True:
+                buf = self._stream.try_pop_buffer()
+                if buf is None:
+                    break
+                if buf.get_status() == Aravis.BufferStatus.SUCCESS:
+                    if latest_buf is not None:
+                        self._stream.push_buffer(latest_buf)
+                    latest_buf = buf
+                else:
+                    self._stream.push_buffer(buf)
+
+            if latest_buf is None:
+                deadline = time.monotonic() + timeout_ms / 1000.0
+                last_status = None
+                while True:
+                    remaining_us = max(1000, int((deadline - time.monotonic()) * 1_000_000))
+                    buf = self._stream.timeout_pop_buffer(remaining_us)
+                    if buf is None:
+                        raise TimeoutError(f"Timed out waiting for camera frame ({timeout_ms} ms)")
+                    last_status = buf.get_status()
+                    if last_status == Aravis.BufferStatus.SUCCESS:
+                        latest_buf = buf
+                        break
+                    self._stream.push_buffer(buf)
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"No valid frame received within {timeout_ms} ms (last status={last_status})"
+                        )
+
+                # Drain any newer frame that arrived while waiting.
+                while True:
+                    newer = self._stream.try_pop_buffer()
+                    if newer is None:
+                        break
+                    if newer.get_status() == Aravis.BufferStatus.SUCCESS:
+                        self._stream.push_buffer(latest_buf)
+                        latest_buf = newer
+                    else:
+                        self._stream.push_buffer(newer)
+
+            frame = self._buffer_to_frame(latest_buf)
+            self._stream.push_buffer(latest_buf)
+            return frame
         finally:
             if started_here:
                 self.stop_acquisition()

@@ -178,13 +178,19 @@ def _to_gray_and_bgr(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), image.copy()
 
 
-def detect_board_corners(image: np.ndarray, cfg: BoardConfig, min_corners: int = 6) -> DetectionResult:
+def detect_board_corners(
+    image: np.ndarray,
+    cfg: BoardConfig,
+    min_corners: int = 6,
+    charuco_board: cv2.aruco.CharucoBoard | None = None,
+    charuco_detector: cv2.aruco.CharucoDetector | None = None,
+) -> DetectionResult:
     """Detect 2D image corners and corresponding 3D board coordinates (mm)."""
     gray, vis = _to_gray_and_bgr(image)
 
     if cfg.board_type == "charuco":
-        board, _ = create_charuco_board(cfg)
-        detector = cv2.aruco.CharucoDetector(board)
+        board = charuco_board if charuco_board is not None else create_charuco_board(cfg)[0]
+        detector = charuco_detector if charuco_detector is not None else cv2.aruco.CharucoDetector(board)
         charuco_corners, charuco_ids, marker_corners, marker_ids = detector.detectBoard(gray)
         if marker_ids is not None and len(marker_ids) > 0:
             cv2.aruco.drawDetectedMarkers(vis, marker_corners, marker_ids)

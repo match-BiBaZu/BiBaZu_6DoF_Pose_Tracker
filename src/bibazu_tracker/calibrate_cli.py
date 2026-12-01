@@ -16,6 +16,7 @@ from .calibration import (
     BoardConfig,
     calibrate_extrinsics_chute,
     calibrate_intrinsics,
+    create_charuco_board,
     detect_board_corners,
     draw_chute_overlay,
     generate_charuco_board,
@@ -135,6 +136,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         gain=args.gain,
         balance_white_auto="Once" if args.auto_wb else "Off",
         fps=args.fps,
+        num_buffers=4,
     )
 
     max_corners = (
@@ -147,6 +149,12 @@ def cmd_capture(args: argparse.Namespace) -> int:
         f"({cfg_board.square_length_mm:.0f}mm)"
     )
 
+    charuco_board = None
+    charuco_detector = None
+    if cfg_board.board_type == "charuco":
+        charuco_board, _ = create_charuco_board(cfg_board)
+        charuco_detector = cv2.aruco.CharucoDetector(charuco_board)
+
     win_name = "BiBaZu Calibration Capture"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
     saved = 0
@@ -154,37 +162,49 @@ def cmd_capture(args: argparse.Namespace) -> int:
     window_seen_visible = False
     status_msg = ""
     status_until = 0.0
+    fps_ema = 0.0
+    last_t = time.monotonic()
 
     with IdsAravisCamera(cam_cfg) as cam:
-        cam.start_acquisition()
+        cam.start_acquisition(num_buffers=4)
         exposure_us = float(cam.get_info()["exposure_us"])
         print(
             f"Calibration capture ready ({board_label}, IDs from {cfg_board.marker_id_start}): "
             "[SPACE/s] save frame, [a] auto-exp, [[ / ]] exp -/+, [q/ESC] quit."
         )
         while True:
-            frame = cam.grab_frame(timeout_ms=2000)
-            bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
-            det = detect_board_corners(bgr, cfg_board)
-            vis = det.vis_bgr
+            frame = cam.grab_latest_frame(timeout_ms=2000)
+            now = time.monotonic()
+            dt = max(1e-6, now - last_t)
+            last_t = now
+            inst_fps = 1.0 / dt
+            fps_ema = inst_fps if fps_ema == 0.0 else 0.85 * fps_ema + 0.15 * inst_fps
 
+            bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
             if args.scale != 1.0:
-                vis_disp = cv2.resize(vis, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
+                preview_bgr = cv2.resize(bgr, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
             else:
-                vis_disp = vis
+                preview_bgr = bgr
+
+            det = detect_board_corners(
+                preview_bgr,
+                cfg_board,
+                charuco_board=charuco_board,
+                charuco_detector=charuco_detector,
+            )
+            vis_disp = det.vis_bgr
 
             if not window_sized:
                 cv2.resizeWindow(win_name, vis_disp.shape[1], vis_disp.shape[0])
                 window_sized = True
 
-            now = time.monotonic()
             state_txt = (
                 f"BOARD ERKANNT ({det.num_corners}/{max_corners} Ecken)"
                 if det.ok
                 else f"Suche Board... ({det.num_corners}/{max_corners} Ecken)"
             )
             state_col = (0, 255, 0) if det.ok else (0, 165, 255)
-            line1 = f"{board_label} | {state_txt} | Gespeichert: {saved} | exp: {exposure_us:.0f} us"
+            line1 = f"{board_label} | {fps_ema:4.1f} fps | {state_txt} | Gespeichert: {saved} | exp: {exposure_us:.0f} us"
             line2 = "Tasten: [LEERTASTE / s] Speichern   [a] Auto-Bel.   [[ / ]] Bel. -/+   [q / ESC] Beenden"
             hud_lines = [(line1, state_col), (line2, (235, 235, 235))]
             if status_msg and now < status_until:

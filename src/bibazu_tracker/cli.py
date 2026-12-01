@@ -192,7 +192,7 @@ def cmd_live(args: argparse.Namespace) -> int:
     win_name = "BiBaZu IDS Live Preview"
 
     with IdsAravisCamera(cfg) as cam:
-        cam.start_acquisition()
+        cam.start_acquisition(num_buffers=4)
         info = cam.get_info()
         exposure_us = float(info["exposure_us"])
         gain = float(info["gain"])
@@ -204,7 +204,7 @@ def cmd_live(args: argparse.Namespace) -> int:
         cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
         print("Live preview started. Focus window and press [q] or [ESC] to quit.")
         while True:
-            frame = cam.grab_frame(timeout_ms=2000)
+            frame = cam.grab_latest_frame(timeout_ms=2000)
             now = time.monotonic()
             dt = max(1e-6, now - last_t)
             last_t = now
