@@ -49,3 +49,24 @@ python3 scripts/camera_cli.py record --duration 1.5 --exposure-us 1000 --out cap
 ```bash
 python3 scripts/camera_cli.py record --trigger hardware --trigger-source Line0 --duration 1.5 --out captures/triggered_01
 ```
+
+## Camera Calibration (`scripts/calibrate_cli.py`)
+
+Supports both an existing ChArUco/chessboard target (e.g. for intrinsic calibration) and a chute-sized printable ChArUco board (`assets/calibration_boards/charuco_chute_7x5_12mm.pdf`, 84×60 mm active pattern):
+
+```bash
+# 1. Generate printable chute-sized ChArUco board (already generated in assets/calibration_boards/)
+python3 scripts/calibrate_cli.py generate-board --squares-x 7 --squares-y 5 --square-mm 12.0 --marker-mm 9.0 --dict DICT_4X4_50
+
+# 2. Capture intrinsic calibration images (15-25 diverse tilt/distance views; press SPACE to save)
+python3 scripts/calibrate_cli.py capture --board-type charuco --squares-x 7 --squares-y 5 --square-mm 12.0 --marker-mm 9.0 --out-dir captures/calib_intrinsics
+
+# 3. Compute intrinsics
+python3 scripts/calibrate_cli.py intrinsics --board-type charuco --squares-x 7 --squares-y 5 --square-mm 12.0 --marker-mm 9.0 --images-dir captures/calib_intrinsics --out calibration/intrinsics.yaml
+
+# 4. Capture 1-3 frames with the board lying on the chute belt (press SPACE to save)
+python3 scripts/calibrate_cli.py capture --board-type charuco --squares-x 7 --squares-y 5 --square-mm 12.0 --marker-mm 9.0 --out-dir captures/calib_chute
+
+# 5. Compute camera-to-chute extrinsics (Z=0 belt plane) and verify overlay
+python3 scripts/calibrate_cli.py extrinsics --intrinsics calibration/intrinsics.yaml --images-dir captures/calib_chute --out calibration/extrinsics.yaml
+```

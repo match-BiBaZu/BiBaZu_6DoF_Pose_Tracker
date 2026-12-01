@@ -12,10 +12,12 @@ dependencies = [
     "numpy",
     "scipy",
     "pyyaml",
+    "pillow",
 ]
 
 [project.scripts]
 bibazu-cam = "bibazu_tracker.cli:main"
+bibazu-calib = "bibazu_tracker.calibrate_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
