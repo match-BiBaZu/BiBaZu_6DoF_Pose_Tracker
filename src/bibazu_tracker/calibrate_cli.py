@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 import time
 from datetime import datetime
@@ -165,98 +166,107 @@ def cmd_capture(args: argparse.Namespace) -> int:
     fps_ema = 0.0
     last_t = time.monotonic()
 
-    with IdsAravisCamera(cam_cfg) as cam:
-        cam.start_acquisition(num_buffers=4)
-        exposure_us = float(cam.get_info()["exposure_us"])
-        print(
-            f"Calibration capture ready ({board_label}, IDs from {cfg_board.marker_id_start}): "
-            "[SPACE/s] save frame, [a] auto-exp, [[ / ]] exp -/+, [q/ESC] quit."
-        )
-        while True:
-            frame = cam.grab_latest_frame(timeout_ms=2000)
-            now = time.monotonic()
-            dt = max(1e-6, now - last_t)
-            last_t = now
-            inst_fps = 1.0 / dt
-            fps_ema = inst_fps if fps_ema == 0.0 else 0.85 * fps_ema + 0.15 * inst_fps
+    stop_requested = False
 
-            bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
-            if args.scale != 1.0:
-                preview_bgr = cv2.resize(bgr, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
-            else:
-                preview_bgr = bgr
+    def _on_sigterm(_signum: int, _frame: object) -> None:
+        nonlocal stop_requested
+        stop_requested = True
 
-            det = detect_board_corners(
-                preview_bgr,
-                cfg_board,
-                charuco_board=charuco_board,
-                charuco_detector=charuco_detector,
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        with IdsAravisCamera(cam_cfg) as cam:
+            cam.start_acquisition(num_buffers=4)
+            exposure_us = float(cam.get_info()["exposure_us"])
+            print(
+                f"Calibration capture ready ({board_label}, IDs from {cfg_board.marker_id_start}): "
+                "[SPACE/s] save frame, [a] auto-exp, [[ / ]] exp -/+, [q/ESC] quit."
             )
-            vis_disp = det.vis_bgr
+            while not stop_requested:
+                frame = cam.grab_latest_frame(timeout_ms=2000)
+                now = time.monotonic()
+                dt = max(1e-6, now - last_t)
+                last_t = now
+                inst_fps = 1.0 / dt
+                fps_ema = inst_fps if fps_ema == 0.0 else 0.85 * fps_ema + 0.15 * inst_fps
 
-            if not window_sized:
-                cv2.resizeWindow(win_name, vis_disp.shape[1], vis_disp.shape[0])
-                window_sized = True
+                bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
+                if args.scale != 1.0:
+                    preview_bgr = cv2.resize(bgr, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
+                else:
+                    preview_bgr = bgr
 
-            state_txt = (
-                f"BOARD ERKANNT ({det.num_corners}/{max_corners} Ecken)"
-                if det.ok
-                else f"Suche Board... ({det.num_corners}/{max_corners} Ecken)"
-            )
-            state_col = (0, 255, 0) if det.ok else (0, 165, 255)
-            line1 = f"{board_label} | {fps_ema:4.1f} fps | {state_txt} | Gespeichert: {saved} | exp: {exposure_us:.0f} us"
-            line2 = "Tasten: [LEERTASTE / s] Speichern   [a] Auto-Bel.   [[ / ]] Bel. -/+   [q / ESC] Beenden"
-            hud_lines = [(line1, state_col), (line2, (235, 235, 235))]
-            if status_msg and now < status_until:
-                hud_lines.append((status_msg, (0, 235, 255)))
+                det = detect_board_corners(
+                    preview_bgr,
+                    cfg_board,
+                    charuco_board=charuco_board,
+                    charuco_detector=charuco_detector,
+                )
+                vis_disp = det.vis_bgr
 
-            box_h = 16 + 26 * len(hud_lines)
-            box_w = min(vis_disp.shape[1] - 16, 980)
-            overlay = vis_disp.copy()
-            cv2.rectangle(overlay, (8, 8), (8 + box_w, 8 + box_h), (0, 0, 0), -1)
-            cv2.addWeighted(overlay, 0.65, vis_disp, 0.35, 0, vis_disp)
-            for idx, (text, col) in enumerate(hud_lines):
-                cv2.putText(vis_disp, text, (16, 32 + idx * 26), cv2.FONT_HERSHEY_SIMPLEX, 0.58, col, 2, cv2.LINE_AA)
+                if not window_sized:
+                    cv2.resizeWindow(win_name, vis_disp.shape[1], vis_disp.shape[0])
+                    window_sized = True
 
-            cv2.imshow(win_name, vis_disp)
-            key = cv2.waitKey(1) & 0xFF
-            vis_prop = cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE)
-            if vis_prop >= 1:
-                window_seen_visible = True
-            elif window_seen_visible and vis_prop < 1:
-                break
+                state_txt = (
+                    f"BOARD ERKANNT ({det.num_corners}/{max_corners} Ecken)"
+                    if det.ok
+                    else f"Suche Board... ({det.num_corners}/{max_corners} Ecken)"
+                )
+                state_col = (0, 255, 0) if det.ok else (0, 165, 255)
+                line1 = f"{board_label} | {fps_ema:4.1f} fps | {state_txt} | Gespeichert: {saved} | exp: {exposure_us:.0f} us"
+                line2 = "Tasten: [LEERTASTE / s] Speichern   [a] Auto-Bel.   [[ / ]] Bel. -/+   [q / ESC] Beenden"
+                hud_lines = [(line1, state_col), (line2, (235, 235, 235))]
+                if status_msg and now < status_until:
+                    hud_lines.append((status_msg, (0, 235, 255)))
 
-            if key in (ord("q"), 27):
-                break
-            elif key == ord("a"):
-                exposure_us = cam.set_exposure(None, auto="Once")
-                status_msg = f"Auto-Belichtung -> {exposure_us:.0f} us"
-                status_until = time.monotonic() + 2.0
-                print(status_msg)
-            elif key == ord("["):
-                exposure_us = cam.set_exposure(exposure_us * 0.8, auto="Off")
-                status_msg = f"Belichtung -> {exposure_us:.0f} us"
-                status_until = time.monotonic() + 1.5
-            elif key == ord("]"):
-                exposure_us = cam.set_exposure(exposure_us * 1.25, auto="Off")
-                status_msg = f"Belichtung -> {exposure_us:.0f} us"
-                status_until = time.monotonic() + 1.5
-            elif key in (ord(" "), ord("s")):
-                if not det.ok and not args.allow_unverified:
-                    status_msg = f"Nicht gespeichert: nur {det.num_corners} Ecken erkannt"
+                box_h = 16 + 26 * len(hud_lines)
+                box_w = min(vis_disp.shape[1] - 16, 980)
+                overlay = vis_disp.copy()
+                cv2.rectangle(overlay, (8, 8), (8 + box_w, 8 + box_h), (0, 0, 0), -1)
+                cv2.addWeighted(overlay, 0.65, vis_disp, 0.35, 0, vis_disp)
+                for idx, (text, col) in enumerate(hud_lines):
+                    cv2.putText(vis_disp, text, (16, 32 + idx * 26), cv2.FONT_HERSHEY_SIMPLEX, 0.58, col, 2, cv2.LINE_AA)
+
+                cv2.imshow(win_name, vis_disp)
+                key = cv2.waitKey(1) & 0xFF
+                vis_prop = cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE)
+                if vis_prop >= 1:
+                    window_seen_visible = True
+                elif window_seen_visible and vis_prop < 1:
+                    break
+
+                if key in (ord("q"), 27):
+                    break
+                elif key == ord("a"):
+                    exposure_us = cam.set_exposure(None, auto="Once")
+                    status_msg = f"Auto-Belichtung -> {exposure_us:.0f} us"
+                    status_until = time.monotonic() + 2.0
+                    print(status_msg)
+                elif key == ord("["):
+                    exposure_us = cam.set_exposure(exposure_us * 0.8, auto="Off")
+                    status_msg = f"Belichtung -> {exposure_us:.0f} us"
                     status_until = time.monotonic() + 1.5
-                    print(f"Skipped save: only {det.num_corners} corners detected")
-                    continue
-                ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-                out_file = out_dir / f"calib_{saved:03d}_{ts}.png"
-                cv2.imwrite(str(out_file), bgr)
-                saved += 1
-                status_msg = f"Gespeichert: {out_file.name} ({det.num_corners} Ecken)"
-                status_until = time.monotonic() + 1.5
-                print(f"Saved {out_file} ({det.num_corners} corners)")
-                time.sleep(0.05)
-
-    cv2.destroyAllWindows()
+                elif key == ord("]"):
+                    exposure_us = cam.set_exposure(exposure_us * 1.25, auto="Off")
+                    status_msg = f"Belichtung -> {exposure_us:.0f} us"
+                    status_until = time.monotonic() + 1.5
+                elif key in (ord(" "), ord("s")):
+                    if not det.ok and not args.allow_unverified:
+                        status_msg = f"Nicht gespeichert: nur {det.num_corners} Ecken erkannt"
+                        status_until = time.monotonic() + 1.5
+                        print(f"Skipped save: only {det.num_corners} corners detected")
+                        continue
+                    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+                    out_file = out_dir / f"calib_{saved:03d}_{ts}.png"
+                    cv2.imwrite(str(out_file), bgr)
+                    saved += 1
+                    status_msg = f"Gespeichert: {out_file.name} ({det.num_corners} Ecken)"
+                    status_until = time.monotonic() + 1.5
+                    print(f"Saved {out_file} ({det.num_corners} corners)")
+                    time.sleep(0.05)
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        cv2.destroyAllWindows()
     return 0
 
 

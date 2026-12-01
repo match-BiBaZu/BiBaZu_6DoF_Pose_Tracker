@@ -155,6 +155,10 @@ class IdsAravisCamera:
         if self._cam is None:
             raise RuntimeError(f"Could not open camera (device_id={self.config.device_id!r})")
         self._dev = self._cam.get_device()
+        try:
+            self._cam.stop_acquisition()
+        except Exception:
+            pass
         self.configure(self.config)
         return self
 
@@ -247,7 +251,9 @@ class IdsAravisCamera:
         if self._has_available_feature("BalanceWhiteAuto"):
             dev.set_string_feature_value("BalanceWhiteAuto", cfg.balance_white_auto)
 
-        dev.set_string_feature_value("AcquisitionMode", "Continuous")
+        if self._has_available_feature("AcquisitionMode"):
+            if dev.get_string_feature_value("AcquisitionMode") != "Continuous":
+                dev.set_string_feature_value("AcquisitionMode", "Continuous")
         self.set_frame_rate(cfg.fps)
         self._configure_trigger(cfg)
 

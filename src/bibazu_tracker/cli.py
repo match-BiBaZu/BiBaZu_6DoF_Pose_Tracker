@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 import time
 from dataclasses import asdict
@@ -191,70 +192,79 @@ def cmd_live(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     win_name = "BiBaZu IDS Live Preview"
 
-    with IdsAravisCamera(cfg) as cam:
-        cam.start_acquisition(num_buffers=4)
-        info = cam.get_info()
-        exposure_us = float(info["exposure_us"])
-        gain = float(info["gain"])
-        fps_ema = 0.0
-        last_t = time.monotonic()
-        status_msg = ""
-        status_until = 0.0
+    stop_requested = False
 
-        cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-        print("Live preview started. Focus window and press [q] or [ESC] to quit.")
-        while True:
-            frame = cam.grab_latest_frame(timeout_ms=2000)
-            now = time.monotonic()
-            dt = max(1e-6, now - last_t)
-            last_t = now
-            inst_fps = 1.0 / dt
-            fps_ema = inst_fps if fps_ema == 0.0 else 0.85 * fps_ema + 0.15 * inst_fps
+    def _on_sigterm(_signum: int, _frame: object) -> None:
+        nonlocal stop_requested
+        stop_requested = True
 
-            bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
-            clipped_pct = float(np.mean(bgr >= 254) * 100.0)
+    prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        with IdsAravisCamera(cfg) as cam:
+            cam.start_acquisition(num_buffers=4)
+            info = cam.get_info()
+            exposure_us = float(info["exposure_us"])
+            gain = float(info["gain"])
+            fps_ema = 0.0
+            last_t = time.monotonic()
+            status_msg = ""
+            status_until = 0.0
 
-            if args.scale != 1.0:
-                disp = cv2.resize(bgr, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
-            else:
-                disp = bgr.copy()
+            cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
+            print("Live preview started. Focus window and press [q] or [ESC] to quit.")
+            while not stop_requested:
+                frame = cam.grab_latest_frame(timeout_ms=2000)
+                now = time.monotonic()
+                dt = max(1e-6, now - last_t)
+                last_t = now
+                inst_fps = 1.0 / dt
+                fps_ema = inst_fps if fps_ema == 0.0 else 0.85 * fps_ema + 0.15 * inst_fps
 
-            active_msg = status_msg if now < status_until else ""
-            _draw_hud(disp, fps_ema, exposure_us, gain, clipped_pct, frame.image_raw.shape, active_msg)
-            cv2.imshow(win_name, disp)
+                bgr = debayer_to_bgr(frame.image_raw, frame.pixel_format)
+                clipped_pct = float(np.mean(bgr >= 254) * 100.0)
 
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
-                break
-            elif key == ord("s"):
-                ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-                snap_path = out_dir / f"snapshot_{ts}.png"
-                cv2.imwrite(str(snap_path), bgr)
-                status_msg = f"Saved {snap_path.name}"
-                status_until = time.monotonic() + 2.5
-                print(status_msg)
-            elif key == ord("a"):
-                exposure_us = cam.set_exposure(None, auto="Once")
-                status_msg = f"Auto exposure -> {exposure_us:.0f} us"
-                status_until = time.monotonic() + 2.5
-            elif key == ord("["):
-                exposure_us = cam.set_exposure(exposure_us * 0.8, auto="Off")
-                status_msg = f"Exposure -> {exposure_us:.0f} us"
-                status_until = time.monotonic() + 1.5
-            elif key == ord("]"):
-                exposure_us = cam.set_exposure(exposure_us * 1.25, auto="Off")
-                status_msg = f"Exposure -> {exposure_us:.0f} us"
-                status_until = time.monotonic() + 1.5
-            elif key == ord("b"):
-                ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-                burst_dir = out_dir / f"burst_{ts}"
-                frames, stats = cam.capture_burst(duration_s=1.0)
-                save_sequence(frames, burst_dir, debayer=True, stats=stats, config=cfg)
-                status_msg = f"Burst: {stats.frames_captured} frames @ {stats.measured_fps_cam:.1f} fps -> {burst_dir.name}"
-                status_until = time.monotonic() + 3.5
-                print(status_msg)
+                if args.scale != 1.0:
+                    disp = cv2.resize(bgr, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
+                else:
+                    disp = bgr.copy()
 
-    cv2.destroyAllWindows()
+                active_msg = status_msg if now < status_until else ""
+                _draw_hud(disp, fps_ema, exposure_us, gain, clipped_pct, frame.image_raw.shape, active_msg)
+                cv2.imshow(win_name, disp)
+
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    break
+                elif key == ord("s"):
+                    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+                    snap_path = out_dir / f"snapshot_{ts}.png"
+                    cv2.imwrite(str(snap_path), bgr)
+                    status_msg = f"Saved {snap_path.name}"
+                    status_until = time.monotonic() + 2.5
+                    print(status_msg)
+                elif key == ord("a"):
+                    exposure_us = cam.set_exposure(None, auto="Once")
+                    status_msg = f"Auto exposure -> {exposure_us:.0f} us"
+                    status_until = time.monotonic() + 2.5
+                elif key == ord("["):
+                    exposure_us = cam.set_exposure(exposure_us * 0.8, auto="Off")
+                    status_msg = f"Exposure -> {exposure_us:.0f} us"
+                    status_until = time.monotonic() + 1.5
+                elif key == ord("]"):
+                    exposure_us = cam.set_exposure(exposure_us * 1.25, auto="Off")
+                    status_msg = f"Exposure -> {exposure_us:.0f} us"
+                    status_until = time.monotonic() + 1.5
+                elif key == ord("b"):
+                    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    burst_dir = out_dir / f"burst_{ts}"
+                    frames, stats = cam.capture_burst(duration_s=1.0)
+                    save_sequence(frames, burst_dir, debayer=True, stats=stats, config=cfg)
+                    status_msg = f"Burst: {stats.frames_captured} frames @ {stats.measured_fps_cam:.1f} fps -> {burst_dir.name}"
+                    status_until = time.monotonic() + 3.5
+                    print(status_msg)
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        cv2.destroyAllWindows()
     return 0
 
 
