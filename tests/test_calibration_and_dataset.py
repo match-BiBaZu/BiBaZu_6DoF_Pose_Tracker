@@ -24,6 +24,7 @@ from bibazu_tracker.calibration import (  # noqa: E402
     detect_board_corners,
     draw_chute_overlay,
     generate_charuco_board,
+    generate_dual_charuco_a4,
     load_extrinsics,
     load_intrinsics,
     save_extrinsics,
@@ -232,6 +233,45 @@ class TestCalibration(unittest.TestCase):
         det = detect_board_corners(img, cfg)
         self.assertTrue(det.ok)
         self.assertEqual(det.num_corners, 48)
+
+    def test_dual_mini_charuco_a4_disjoint_detection(self) -> None:
+        cfg_a = BoardConfig(
+            board_type="charuco",
+            squares_x=7,
+            squares_y=5,
+            square_length_mm=12.0,
+            marker_length_mm=9.0,
+            aruco_dict="DICT_4X4_50",
+            legacy_pattern=False,
+            marker_id_start=0,
+        )
+        cfg_b = BoardConfig(
+            board_type="charuco",
+            squares_x=7,
+            squares_y=5,
+            square_length_mm=12.0,
+            marker_length_mm=9.0,
+            aruco_dict="DICT_4X4_50",
+            legacy_pattern=False,
+            marker_id_start=20,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            pdf_p, png_p = generate_dual_charuco_a4(
+                cfg_a, cfg_b, tmp_dir / "dual.pdf", tmp_dir / "dual.png", dpi=150
+            )
+            self.assertTrue(pdf_p.exists() and png_p is not None and png_p.exists())
+            sheet = cv2.imread(str(png_p), cv2.IMREAD_COLOR)
+            h_img = sheet.shape[0]
+
+            det_a = detect_board_corners(sheet, cfg_a)
+            det_b = detect_board_corners(sheet, cfg_b)
+            self.assertTrue(det_a.ok)
+            self.assertTrue(det_b.ok)
+            self.assertEqual(det_a.num_corners, 24)
+            self.assertEqual(det_b.num_corners, 24)
+            self.assertLess(float(np.max(det_a.img_points_px[:, 1])), h_img * 0.5)
+            self.assertGreater(float(np.min(det_b.img_points_px[:, 1])), h_img * 0.5)
 
 
 class TestComponentDataset(unittest.TestCase):

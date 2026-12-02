@@ -172,6 +172,159 @@ def generate_charuco_board(
     return png_path, pdf_path
 
 
+def _draw_dashed_rect(
+    canvas: np.ndarray,
+    pt1: tuple[int, int],
+    pt2: tuple[int, int],
+    color: tuple[int, int, int],
+    thickness: int,
+    dash_px: int,
+) -> None:
+    x1, y1 = pt1
+    x2, y2 = pt2
+    edges = [((x1, y1), (x2, y1)), ((x2, y1), (x2, y2)), ((x2, y2), (x1, y2)), ((x1, y2), (x1, y1))]
+    for (sx, sy), (ex, ey) in edges:
+        length = float(np.hypot(ex - sx, ey - sy))
+        steps = max(1, int(length // max(1, dash_px)))
+        for i in range(0, steps, 2):
+            t0 = i / steps
+            t1 = min(1.0, (i + 1) / steps)
+            p0 = (int(round(sx + (ex - sx) * t0)), int(round(sy + (ey - sy) * t0)))
+            p1 = (int(round(sx + (ex - sx) * t1)), int(round(sy + (ey - sy) * t1)))
+            cv2.line(canvas, p0, p1, color, thickness, cv2.LINE_AA)
+
+
+def generate_dual_charuco_a4(
+    cfg_a: BoardConfig,
+    cfg_b: BoardConfig,
+    out_pdf: str | Path,
+    out_png: str | Path | None = None,
+    dpi: int = 300,
+    label_a: str = "Board A",
+    label_b: str = "Board B",
+) -> tuple[Path, Path | None]:
+    """Render two distinct ChArUco boards with disjoint marker IDs on one 1:1 A4 portrait sheet."""
+    board_a, _ = create_charuco_board(cfg_a)
+    board_b, _ = create_charuco_board(cfg_b)
+    ids_a = [int(i) for i in board_a.getIds().flatten()]
+    ids_b = [int(i) for i in board_b.getIds().flatten()]
+    if not set(ids_a).isdisjoint(set(ids_b)):
+        raise ValueError(f"Marker IDs of both boards must be disjoint, got {ids_a} and {ids_b}")
+
+    px_per_mm = dpi / 25.4
+    a4_w_px = int(round(210.0 * px_per_mm))
+    a4_h_px = int(round(297.0 * px_per_mm))
+    canvas = np.full((a4_h_px, a4_w_px, 3), 255, dtype=np.uint8)
+
+    font_scale = max(0.35, px_per_mm * 0.055)
+    thickness = max(1, int(round(px_per_mm * 0.14)))
+
+    # Page header.
+    cv2.putText(
+        canvas,
+        "BiBaZu Dual Mini ChArUco (A4 1:1)",
+        (int(round(20.0 * px_per_mm)), int(round(16.0 * px_per_mm))),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        font_scale * 1.2,
+        (0, 0, 0),
+        thickness + 1,
+        cv2.LINE_AA,
+    )
+    cv2.putText(
+        canvas,
+        "Print at 100% / Actual Size on A4 - verify 100.0 mm scale bar below",
+        (int(round(20.0 * px_per_mm)), int(round(23.0 * px_per_mm))),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        font_scale * 0.85,
+        (70, 70, 70),
+        thickness,
+        cv2.LINE_AA,
+    )
+
+    slots = [
+        (cfg_a, board_a, ids_a, label_a, 40.0),
+        (cfg_b, board_b, ids_b, label_b, 157.0),
+    ]
+    quiet_mm = 10.0
+    for cfg, board, ids, label, card_y_mm in slots:
+        pat_w_mm = cfg.squares_x * cfg.square_length_mm
+        pat_h_mm = cfg.squares_y * cfg.square_length_mm
+        card_w_mm = pat_w_mm + 2.0 * quiet_mm
+        card_h_mm = pat_h_mm + 2.0 * quiet_mm
+        if card_w_mm > 190.0:
+            raise ValueError(f"Board {label} width ({card_w_mm} mm) exceeds printable A4 width")
+
+        card_x_mm = (210.0 - card_w_mm) * 0.5
+        pat_x_mm = card_x_mm + quiet_mm
+        pat_y_mm = card_y_mm + quiet_mm
+
+        pat_w_px = int(round(pat_w_mm * px_per_mm))
+        pat_h_px = int(round(pat_h_mm * px_per_mm))
+        pat_x_px = int(round(pat_x_mm * px_per_mm))
+        pat_y_px = int(round(pat_y_mm * px_per_mm))
+
+        board_gray = board.generateImage((pat_w_px, pat_h_px), marginSize=0, borderBits=1)
+        canvas[pat_y_px : pat_y_px + pat_h_px, pat_x_px : pat_x_px + pat_w_px] = cv2.cvtColor(
+            board_gray, cv2.COLOR_GRAY2BGR
+        )
+
+        # Light cut-line box around 10 mm white quiet zone.
+        c_x1 = int(round(card_x_mm * px_per_mm))
+        c_y1 = int(round(card_y_mm * px_per_mm))
+        c_x2 = int(round((card_x_mm + card_w_mm) * px_per_mm))
+        c_y2 = int(round((card_y_mm + card_h_mm) * px_per_mm))
+        _draw_dashed_rect(canvas, (c_x1, c_y1), (c_x2, c_y2), (175, 175, 175), max(1, thickness - 1), int(round(3.0 * px_per_mm)))
+
+        info_line = (
+            f"{label} (IDs {min(ids)}-{max(ids)}) | {cfg.squares_x}x{cfg.squares_y} | "
+            f"sq={cfg.square_length_mm:.1f}mm mk={cfg.marker_length_mm:.1f}mm | {cfg.aruco_dict}"
+        )
+        cv2.putText(
+            canvas,
+            info_line,
+            (c_x1, int(round((card_y_mm - 3.5) * px_per_mm))),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale * 0.88,
+            (0, 0, 0),
+            thickness,
+            cv2.LINE_AA,
+        )
+
+    # 100.0 mm horizontal scale verification bar at the bottom.
+    bar_w_px = int(round(100.0 * px_per_mm))
+    bar_x1 = (a4_w_px - bar_w_px) // 2
+    bar_x2 = bar_x1 + bar_w_px
+    bar_xm = (bar_x1 + bar_x2) // 2
+    bar_y = int(round(268.0 * px_per_mm))
+    tick_h = int(round(3.0 * px_per_mm))
+    cv2.line(canvas, (bar_x1, bar_y), (bar_x2, bar_y), (0, 0, 0), thickness + 1)
+    for tx, txt in [(bar_x1, "0"), (bar_xm, "50"), (bar_x2, "100 mm")]:
+        cv2.line(canvas, (tx, bar_y - tick_h), (tx, bar_y + tick_h), (0, 0, 0), thickness)
+        cv2.putText(
+            canvas,
+            txt,
+            (tx - int(round(3.0 * px_per_mm)), bar_y + int(round(8.0 * px_per_mm))),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale * 0.8,
+            (0, 0, 0),
+            thickness,
+            cv2.LINE_AA,
+        )
+
+    pil_img = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB))
+    pdf_path = Path(out_pdf)
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pil_img.save(str(pdf_path), format="PDF", resolution=float(dpi))
+
+    png_path: Path | None = None
+    if out_png is not None:
+        png_path = Path(out_png)
+        png_path.parent.mkdir(parents=True, exist_ok=True)
+        pil_img.save(str(png_path), dpi=(dpi, dpi))
+
+    return pdf_path, png_path
+
+
 def _to_gray_and_bgr(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     if image.ndim == 2:
         return image, cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)

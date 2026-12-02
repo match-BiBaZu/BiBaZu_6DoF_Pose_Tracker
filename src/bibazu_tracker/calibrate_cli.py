@@ -21,6 +21,7 @@ from .calibration import (
     detect_board_corners,
     draw_chute_overlay,
     generate_charuco_board,
+    generate_dual_charuco_a4,
     load_intrinsics,
     save_extrinsics,
     save_intrinsics,
@@ -58,6 +59,26 @@ _BOARD_PRESETS: dict[str, BoardConfig] = {
         aruco_dict="DICT_4X4_50",
         legacy_pattern=False,
         marker_id_start=0,
+    ),
+    "chute-7x5-a": BoardConfig(
+        board_type="charuco",
+        squares_x=7,
+        squares_y=5,
+        square_length_mm=12.0,
+        marker_length_mm=9.0,
+        aruco_dict="DICT_4X4_50",
+        legacy_pattern=False,
+        marker_id_start=0,
+    ),
+    "chute-7x5-b": BoardConfig(
+        board_type="charuco",
+        squares_x=7,
+        squares_y=5,
+        square_length_mm=12.0,
+        marker_length_mm=9.0,
+        aruco_dict="DICT_4X4_50",
+        legacy_pattern=False,
+        marker_id_start=20,
     ),
 }
 
@@ -122,6 +143,37 @@ def cmd_generate_board(args: argparse.Namespace) -> int:
         f"  Active pattern: {cfg.squares_x * cfg.square_length_mm:.1f} x {cfg.squares_y * cfg.square_length_mm:.1f} mm "
         f"({cfg.squares_x}x{cfg.squares_y} squares, sq={cfg.square_length_mm:.1f} mm, mk={cfg.marker_length_mm:.1f} mm)"
     )
+    return 0
+
+
+def cmd_generate_dual_board(args: argparse.Namespace) -> int:
+    cfg_a = BoardConfig(
+        board_type="charuco",
+        squares_x=args.squares_x,
+        squares_y=args.squares_y,
+        square_length_mm=args.square_mm,
+        marker_length_mm=args.marker_mm,
+        aruco_dict=args.dict,
+        legacy_pattern=args.legacy_pattern,
+        marker_id_start=args.marker_id_start_a,
+    )
+    cfg_b = BoardConfig(
+        board_type="charuco",
+        squares_x=args.squares_x,
+        squares_y=args.squares_y,
+        square_length_mm=args.square_mm,
+        marker_length_mm=args.marker_mm,
+        aruco_dict=args.dict,
+        legacy_pattern=args.legacy_pattern,
+        marker_id_start=args.marker_id_start_b,
+    )
+    out_dir = Path(args.out_dir)
+    pdf_path = out_dir / f"{args.prefix}.pdf"
+    png_path = out_dir / f"{args.prefix}.png"
+    pdf_out, png_out = generate_dual_charuco_a4(cfg_a, cfg_b, pdf_path, png_path, dpi=args.dpi)
+    print(f"Generated Dual ChArUco A4 PDF: {pdf_out}")
+    if png_out is not None:
+        print(f"Generated Dual ChArUco A4 PNG: {png_out}")
     return 0
 
 
@@ -329,6 +381,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--out-dir", default="assets/calibration_boards")
     p_gen.add_argument("--prefix", default="charuco_chute_7x5_12mm")
     p_gen.set_defaults(func=cmd_generate_board)
+
+    p_dual = sub.add_parser("generate-dual-board", help="Generate two distinct ChArUco boards on one 1:1 A4 PDF/PNG")
+    p_dual.add_argument("--squares-x", type=int, default=7)
+    p_dual.add_argument("--squares-y", type=int, default=5)
+    p_dual.add_argument("--square-mm", type=float, default=12.0)
+    p_dual.add_argument("--marker-mm", type=float, default=9.0)
+    p_dual.add_argument("--dict", default="DICT_4X4_50")
+    p_dual.add_argument("--legacy-pattern", action="store_true")
+    p_dual.add_argument("--marker-id-start-a", type=int, default=0)
+    p_dual.add_argument("--marker-id-start-b", type=int, default=20)
+    p_dual.add_argument("--dpi", type=int, default=300)
+    p_dual.add_argument("--out-dir", default="assets/calibration_boards")
+    p_dual.add_argument("--prefix", default="charuco_chute_dual_7x5_12mm_A4")
+    p_dual.set_defaults(func=cmd_generate_dual_board)
 
     p_cap = sub.add_parser("capture", help="Interactively capture calibration images from IDS camera")
     _add_board_args(p_cap)
